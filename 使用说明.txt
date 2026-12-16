@@ -37,4 +37,4 @@ PianoFlow 原创部分仅限个人非商业使用。未经另行书面授权，�
 
 素材与组件
 使用钢琴重奏发布时请保留采样署名：Salamander Grand Piano, Alexander Holm, CC BY 3.0. https://github.com/Tonejs/audio/tree/master/salamander · https://creativecommons.org/licenses/by/3.0/ · 选取、变调、混音及混响。手模：Immersive Web / WebXR generic-hand (MIT)，见 engine/rig/LICENSE。请自行确认音乐与作品使用授权。
-钢琴转录：Qiuqiang Kong 等，ByteDance Piano Transcription，CRNN note + pedal，权重取自 Zenodo 4034264 对应文件，转换为 ONNX；解码部分适配 piano-transcription-inference 0.0.6。ONNX Runtime 1.21.0 CPU。乐谱：Verovio 6.4.1、resvg-py。FFmpeg 7.1（imageio-ffmpeg 0.6.0 提供，含 GPL 组件，作为独立进程使用）。依赖和许可见应用包 Contents/Resources/engine 下的 runtime、samples、rig、decoder。此包供本机个人使用；对外分发前需另行准备完整许可与相应源码材料及发行签名、公证。
+钢琴转录：Qiuqiang Kong 等，ByteDance Piano Transcription，CRNN note + pedal，权重取自 Qiuqiang Kong，https://doi.org/10.5281/zenodo.4034264 ，CC BY 4.0（https://creativecommons.org/licenses/by/4.0/），转换为 ONNX；解码部分适配 piano-transcription-inference 0.0.6。ONNX Runtime 1.21.0 CPU。乐谱：Verovio 6.4.1、resvg-py。发布版 FFmpeg 7.1.6 + x264（GPL，作为独立进程运行）。依赖和许可见应用包 Contents/Resources/engine 下的 runtime、samples、rig、decoder。此包供本机个人使用；对外分发前需另行准备完整许可与相应源码材料及发行签名、公证。

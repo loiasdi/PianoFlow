@@ -4,6 +4,10 @@
 >
 > Source available for personal, non-commercial use only. No commercial use without separate written permission.
 
+**[下载 macOS 安装包 · v4.2.0（Apple Silicon）](https://github.com/loiasdi/PianoFlow/releases/download/v4.2.0/PianoFlow-4.2.0-macOS-arm64.dmg)**　·　[所有版本与校验文件](https://github.com/loiasdi/PianoFlow/releases)
+
+需要 macOS 15 或更高版本。打开 DMG，将「PianoFlow 4」拖到「应用程序」。发布版内置转录模型和运行环境，无需另装 Python 或 FFmpeg。应用采用本地签名，未经 Apple 公证；首次打开时 macOS 可能提示无法验证开发者。下方的源码构建步骤只面向开发者。
+
 **把一段钢琴 MIDI 变成跟着音乐演奏的 3D 视频。** 在 Apple 芯片 Mac 上本地渲染，琴键、玻璃手、五线谱和灯光共用同一条演奏时间线。
 
 A local-first piano visualizer for Apple Silicon Macs. Turn MIDI into a video with animated hands, synchronized notation and piano audio. Audio-to-MIDI transcription is optional; no model is needed for MIDI input.
@@ -73,7 +77,7 @@ PIANOFLOW_MODEL="$PWD/piano.onnx" bash build.sh --dev
 | `engine/transcribe.py`、`model_src/` | 可选的音频转录与模型转换 |
 | `engine/sound.py`、`encode.py` | 钢琴采样、混音与编码 |
 
-`runtime.py` 和不带 `--dev` 的 `build.sh` 是维护者的独立应用打包工具，依赖已准备好的 `../pack/runtime`、`../pack/piano.onnx` 等外部资源，不是首次运行的入口。仓库不包含安装包或预组装的 Python 运行时。
+`runtime.py` 和不带 `--dev` 的 `build.sh` 是维护者的独立应用打包工具，依赖已准备好的 `../pack/runtime`、`../pack/piano.onnx` 等外部资源，不是首次运行的入口。Git 源码树不含安装包或预组装的 Python 运行时，独立安装包见 Releases。
 
 ## 参与和许可
 

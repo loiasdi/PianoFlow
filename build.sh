@@ -43,7 +43,7 @@ else
   rsync -a ../pack/runtime/ "$res/engine/runtime/"
 fi
 if [[ -n "$model" ]]; then rsync -a "$model" "$res/engine/piano.onnx"; fi
-clang++ -O3 -dynamiclib -fobjc-arc -framework Foundation -framework Metal engine/render.mm -o "$res/engine/lib.dylib"
+clang++ -O3 -dynamiclib -Wl,-install_name,@rpath/lib.dylib -fobjc-arc -framework Foundation -framework Metal engine/render.mm -o "$res/engine/lib.dylib"
 swiftc -parse-as-library -O PianoFlow.swift -o "$app/Contents/MacOS/PianoFlow"
 codesign --force --sign - "$res/engine/lib.dylib"
 codesign --force --sign - "$app"

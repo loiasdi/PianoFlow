@@ -1,5 +1,7 @@
 # PianoFlow · 玻璃琴手
 
+[作者主页：PromptHub · AI 提示词库与创作工具](https://prompthub.xin/)
+
 > **源码公开 · 仅限个人非商业使用**　[许可全文](LICENSE) · [第三方声明](THIRD_PARTY.md)
 >
 > Source available for personal, non-commercial use only. No commercial use without separate written permission.

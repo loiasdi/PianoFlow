@@ -1,0 +1,43 @@
+PianoFlow 个人非商业使用许可 1.0
+PianoFlow Personal Non-Commercial License 1.0
+
+Copyright (c) 2026 loiasdi and PianoFlow contributors
+项目主页 / Project: https://github.com/loiasdi/PianoFlow
+
+一、适用范围
+本许可适用于本仓库中由 PianoFlow 权利人提供的原创代码、文档、图形及示例（下称「本软件」）。
+第三方代码、模型、采样、手部素材及依赖仍适用各自许可，详见 THIRD_PARTY.md。本许可不限制
+你依其他许可、适用法律或托管平台条款已享有的权利，也不授予任何第三方音乐或录音的权利。
+
+二、允许的用途
+在遵守本许可的前提下，权利人免费、非独占地允许自然人以个人、非商业目的：
+1. 下载、复制、阅读、编译、运行和修改本软件，用于学习、研究、练习或个人创作；
+2. 在 GitHub 上 Fork 本项目、分享非商业源码修改和提交 Pull Request。分享时须保留本许可、
+   原版权及第三方声明，注明改动，不得将修改版冒充官方版本或改用更宽松的许可分发原作；
+3. 在拥有必要素材权利并遵守相应署名要求的前提下，免费发布个人制作的非商业视频等作品。
+
+三、禁止商业使用
+未经相关权利人另行书面授权，不得将本软件或其修改版的全部或部分用于获取报酬、收入或商业
+利益的目的。包括但不限于：出售、出租、付费下载或捆绑销售；集成进商业产品或服务；用于
+企业经营、付费课程、收费代制、商业推广；使用本软件制作广告、赞助内容、付费内容或由使用者
+获取平台收益分成的作品。免费提供入口、修改代码或更换名称均不免除此限制。
+
+四、保留权利与终止
+本许可不授权对外分发应用安装包或提供在线托管服务。未明确授予的权利均予保留。
+本许可限制的是使用本软件的目的，并不主张取得用户输入素材或输出作品的所有权。
+超出本许可范围的用途须事先另获书面授权，可通过项目主页联系维护者。违反本许可时，
+本许可授予的权利自动终止，使用者应停止未经授权的使用和传播。
+
+五、免责声明
+本软件按「现状」提供，不保证准确性、适用性或不侵权。在适用法律允许的最大范围内，
+权利人和贡献者不对使用或无法使用本软件造成的损失承担责任。
+
+English summary (the Chinese terms above govern):
+Individuals may study, build, run and modify PianoFlow for personal non-commercial
+purposes. Non-commercial GitHub forks, source contributions and sharing personal,
+non-monetized creations are allowed subject to the terms above. Preserve this
+license, copyright and third-party notices, and identify modifications. No
+commercial use, including paid work, commercial integration, advertising or
+monetized production, without separate prior written permission. No redistribution
+of app binaries or hosted services is licensed here. Third-party terms and rights
+independently granted by law or the hosting platform are unaffected. Provided as is.

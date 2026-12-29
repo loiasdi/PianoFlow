@@ -1,7 +1,7 @@
 """Local piano transcription. 10s windows, central splices, unquantized event time."""
 
 from pathlib import Path
-import subprocess, math, tempfile
+import math, tempfile
 import mido
 import numpy as np
 from decoder.utilities import RegressionPostProcessor
@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parent
 
 
 def decode(src):
+    import subprocess
     cmd = [
         "ffmpeg",
         "-nostdin",
@@ -147,6 +148,14 @@ def infer(a, update, sensitivity):
                 passes.append(
                     (align(session, np.pad(a[:, ch], (8000, 0)), 0, frames), 1)
                 )
+    notes, pedals = collect(passes, keys, post, frames, duration, update)
+    if not notes:
+        raise ValueError("没有识别到钢琴音符。请换用清晰的钢琴独奏，或试试「捕捉弱音」。")
+    return notes, pedals
+
+
+def collect(passes, keys, post, frames, duration, update):
+    """Same splice, note and pedal rules for desktop and native iOS inference."""
     windows = math.ceil(frames / 500)
     notes = []
     pedals = []
@@ -216,10 +225,6 @@ def infer(a, update, sensitivity):
             prev[1] = min(prev[1], t - 0.008)
         last[n] = e
         cleaned.append(e)
-    if not cleaned:
-        raise ValueError(
-            "没有识别到钢琴音符。请换用清晰的钢琴独奏，或试试「捕捉弱音」。"
-        )
     intervals = []
     down = None
     for i, v in enumerate(pedals):
@@ -253,6 +258,10 @@ def transcribe(src, dst, update, sensitivity):
     update(0.04, "加载内置钢琴模型")
     notes, pedals = infer(a, update, sensitivity)
     update(0.94, "整理重复音、力度与延音踏板")
+    write_transcription(dst, duration, notes, pedals, update)
+
+
+def write_transcription(dst, duration, notes, pedals, update, *, pcm_samples=None):
     bpm = tempo(notes)
     m = mido.MidiFile(type=0, ticks_per_beat=960)
     us = mido.bpm2tempo(bpm)
@@ -264,6 +273,9 @@ def transcribe(src, dst, update, sensitivity):
         (0, -2, mido.MetaMessage("set_tempo", tempo=us)),
         (0, -1, mido.MetaMessage("time_signature", numerator=4, denominator=4)),
     ]
+    if pcm_samples is not None:
+        # Preserve exact timing through the mobile library's MIDI-only copy.
+        tr.append((0, -1, mido.MetaMessage("marker", text=f"PianoFlow:pcm16k={pcm_samples}")))
     for t, off, n, v, _ in notes:
         tr.extend(
             [

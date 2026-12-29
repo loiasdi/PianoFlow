@@ -2,9 +2,9 @@
 
 from bisect import bisect_right
 from itertools import combinations
-from math import sin, pi, exp, cos
+from math import ceil, sin, pi, exp, cos
 import numpy as np
-from song import X, slot, black
+from song import MAX_SPAN, X, slot, black
 from fingering import chord_cost, conflicts, select
 
 HOME = np.array([-2.46, -0.94, 0.05, 1.06, 2.06])
@@ -78,33 +78,26 @@ def grips(g, sign, crowded):
         yield center, bind, cost
 
 
-def plan(song, h, crowded):
+def plan(song, h, crowded, show_hands):
     sign = 2 * h - 1
     groups = []
-    for e in song.events:
-        if e["hand"] != h:
-            continue
-        if (
-            not groups
-            or e["at"] - groups[-1][0]["at"] > 0.024
-            or any(q["pitch"] == e["pitch"] for q in groups[-1])
-        ):
-            groups.append([])
-        groups[-1].append(e)
+    for onset in song.groups:
+        notes = [e for e in onset if e["hand"] == h]
+        if notes:
+            groups.append(notes)
     if not groups:
         return [], [], []
-    times = [g[0]["at"] for g in groups]
     layers = []
     dropped = 0
     for g in groups:
         g.sort(key=lambda e: e["pitch"] * sign)
-        # Preserve all sound, keys and staff notes, even when one hand cannot cover them.
-        if len(g) > 5 or abs(X(g[0]["pitch"]) - X(g[-1]["pitch"])) > 7.6:
+        # Only the grip is reduced. Staff, MIDI and audio keep every note.
+        if len(g) > 5 or abs(X(g[0]["pitch"]) - X(g[-1]["pitch"])) > MAX_SPAN:
             spans = [
                 g[i:j]
                 for i in range(len(g))
                 for j in range(i + 1, min(i + 5, len(g)) + 1)
-                if abs(X(g[i]["pitch"]) - X(g[j - 1]["pitch"])) <= 7.6
+                if abs(X(g[i]["pitch"]) - X(g[j - 1]["pitch"])) <= MAX_SPAN
             ]
             best = max(
                 spans,
@@ -117,9 +110,10 @@ def plan(song, h, crowded):
             dropped += len(g) - len(best)
             g[:] = best
         layers.append(list(grips(g, sign, crowded)))
-    if dropped:
+    times = [min(e["at"] for e in g) for g in groups]
+    if dropped and show_hands:
         song.summary["warnings"].append(
-            "左右"[h] + f"手超跨度，{dropped} 个音只显示琴键和谱面"
+            "左右"[h] + f"手超出可用指法，{dropped} 个音用青色光点标记"
         )
     path = select(groups, times, layers, sign, crowded, HOME)
     active = {}
@@ -137,13 +131,20 @@ def plan(song, h, crowded):
                 )
                 # Reserve a visible recovery stroke on the same key. Only the
                 # mechanical release moves; stop ticks and pedal sound stay intact.
-                if f in bind and bind[f]["pitch"] == e["pitch"]:
-                    gap = max(gap, min(0.108, (now - e["at"]) * 0.50))
+                interval = now - e["at"]
+                same_key = f in bind and bind[f]["pitch"] == e["pitch"]
+                if same_key:
+                    gap = max(gap, min(0.108, interval * 0.50))
+                # Keep short attacks visible at 30 fps. On large leaps the
+                # hand needs the full travel time more than a longer hold.
+                if same_key or abs(center - poses[-1][0]) < 5.0:
+                    gap = min(gap, max(interval * 0.45, interval - 1 / 30))
                 e["off"] = min(e["off"], now - gap)
             if e["off"] <= now:
                 del active[f]
         for f, e in bind.items():
             e["finger"] = f
+            e["grip"] = i
             byfinger[f].append(e)
             active[f] = e
         fingers = sorted(active)
@@ -164,20 +165,19 @@ def plan(song, h, crowded):
     return times, poses, [([e["at"] for e in notes], notes) for notes in byfinger]
 
 
-def articulation(events):
+def articulation(events, hands):
     """Release a completed voice before the following stroke on that hand.
 
     A note-off marks the end, not the beginning, of key return at a
     connected boundary. Never shorten an independent held voice or use
     pedal-extended sound as a physical contact time.
     """
-    times = [[], []]
     for e in events:
-        times[e["hand"]].append(e["at"])
-    for e in events:
-        ts = times[e["hand"]]
+        if "grip" not in e:
+            continue
+        ts = hands[e["hand"]][0]
         end = e["off"]
-        k = bisect_right(ts, max(e["at"] + 0.024, end - 0.006))
+        k = bisect_right(ts, end - 0.006, lo=e["grip"] + 1)
         if k == len(ts) or ts[k] - end > 0.105:
             continue
         # The same-key rebound already reserves its own clear interval.
@@ -187,6 +187,55 @@ def articulation(events):
         window = min(0.060, (beat - e["at"]) * 0.42)
         e["off"] = min(end, beat - window)
         e["release"] = min(e["release"], beat - e["off"], window * 0.76)
+
+
+def frame_index(seconds, fps):
+    """First sampled frame at or after an offset, allowing grid roundoff."""
+    return ceil(seconds * fps - 1e-8)
+
+
+def time_rebounds(events, fps, show_hands, origin=0.0, clip_frames=None):
+    """Fit mechanical key return between sampled strikes, never move onsets.
+
+    Reserve the first frame at/after each strike. When a return can be
+    displayed, target the spare frame nearest the natural rebound apex.
+    A sub-two-frame trill may have no spare frame at all.
+    """
+    crowded_taps = 0
+    last = {}
+    for e in events:
+        old = last.get(e["pitch"])
+        last[e["pitch"]] = e
+        if old is None or e["at"] - old["off"] >= 0.20:
+            continue
+        hit = frame_index(old["at"] - origin, fps)
+        following = frame_index(e["at"] - origin, fps)
+        if (
+            old.get("repeat") == e["at"]
+            and old["grip"] + 1 == e["grip"]
+            and hit < following
+            and old["off"] < (origin + hit / fps)
+            and e["at"] - old["at"] < 0.10
+        ):
+            # Hold a stationary tap until its first frame. Re-bound the
+            # two ramps to avoid overlap even for sub-frame intervals.
+            old["off"] = (origin + hit / fps)
+            ramp = (e["at"] - old["off"]) * 0.39
+            old["release"] = min(old["release"], ramp)
+            e["attack"] = min(e["attack"], ramp)
+        if following <= hit + 1:
+            visible = clip_frames is None or 0 <= hit <= following < clip_frames
+            if visible and (not show_hands or ("finger" in old and "finger" in e)):
+                crowded_taps += 1
+            continue
+        apex = round((old["off"] + e["at"] - 2 * origin) * fps * 0.5)
+        up = origin + min(following - 1, max(hit + 1, apex)) / fps
+        # Leave room for smooth release on both sides of the up frame.
+        lead = min(old["release"], (up - (origin + hit / fps)) * 0.60)
+        old["off"] = min(old["off"], up - lead)
+        old["release"] = min(old["release"], up - old["off"])
+        e["attack"] = min(e["attack"], e["at"] - up)
+    return crowded_taps
 
 
 def press(e, t):
@@ -204,10 +253,11 @@ def flash(e, t):
 
 
 class Motion:
-    def __init__(self, song):
+    def __init__(self, song, show_hands=True, fps=30, origin=0.0, clip_frames=None):
+        self.show_hands = show_hands
         self.song = song
         self.crowded = crowded = handoffs(song.events)
-        self.hands = [plan(song, h, crowded) for h in range(2)]
+        self.hands = [plan(song, h, crowded, show_hands) for h in range(2)]
         last = {}
         self.keys = np.zeros((2048, 4), np.float32)
         for n in range(21, 109):
@@ -241,7 +291,15 @@ class Motion:
                         and gap < 0.20
                         and prev.get("next_key") == e["at"]
                     ):
-                        prev["repeat"] = e["at"]
+                        # A repeated pitch does not imply a stationary finger:
+                        # the same hand may travel away during the interval.
+                        poses = self.hands[e["hand"]][1]
+                        home = X(e["pitch"]) - (2 * e["hand"] - 1) * HOME[e["finger"]]
+                        if all(
+                            abs(pose[0] - home) <= 2.4
+                            for pose in poses[prev["grip"] + 1 : e["grip"]]
+                        ):
+                            prev["repeat"] = e["at"]
                     if tag[0] == "key":
                         prev["next_key"] = e["at"]
                 last[tag] = e
@@ -249,25 +307,24 @@ class Motion:
         for h, (ts, poses, fingers) in enumerate(self.hands):
             for ft, notes in fingers:
                 for e in notes:
-                    k = bisect_right(ts, e["at"] + 0.025)
+                    k = e["grip"] + 1
                     if k < len(ts) and e["off"] < ts[k]:
                         dx = abs(poses[k][0] - poses[k - 1][0])
                         gap = ts[k] - e["off"]
                         if dx > 1.25:
                             e["release"] = min(e["release"], max(0.028, gap * 0.45))
-                        if k > 0 and dx > 3.5:
-                            for group in fingers:
-                                pos = bisect_right(group[0], ts[k] - 0.01)
-                                if pos < len(group[1]) and group[0][pos] < ts[k] + 0.03:
-                                    z = group[1][pos]
-                                    z["attack"] = min(
-                                        z["attack"],
-                                        max(
-                                            0.027,
-                                            min(0.067, (ts[k] - ts[k - 1]) * 0.29),
-                                        ),
-                                    )
-        articulation(song.events)
+                    i = e["grip"]
+                    if i and abs(poses[i][0] - poses[i - 1][0]) > 3.5:
+                        e["attack"] = min(
+                            e["attack"], max(0.027, (ts[i] - ts[i - 1]) * 0.29)
+                        )
+        articulation(song.events, self.hands)
+        crowded_taps = time_rebounds(song.events, fps, show_hands, origin, clip_frames)
+        if crowded_taps:
+            tip = "，建议使用高清 60 fps" if fps == 30 else ""
+            song.summary["warnings"].append(
+                f"{fps} fps 下有 {crowded_taps} 处同键连击没有独立回弹帧{tip}"
+            )
         # A dense final beat needs the entire current system until the barline.
         # Do not superimpose the new page on a chord or run in progress.
         self.hold_page = set()
@@ -290,9 +347,13 @@ class Motion:
                 np.array([(lo + hi) / 2, max(27.5, (hi - lo + 6.1) * 1.075)])
             )
 
-        from scipy.ndimage import gaussian_filter1d
-
-        self.cam = gaussian_filter1d(np.array(self.cam), 0.48, axis=0, mode="nearest")
+        # Equivalent to gaussian_filter1d(sigma=.48, mode="nearest", radius=2).
+        kernel = np.exp(-0.5 * (np.arange(-2, 3) / 0.48) ** 2)
+        kernel /= kernel.sum()
+        self.cam = np.stack([
+            np.convolve(np.pad(axis, 2, mode="edge"), kernel, "valid")
+            for axis in np.asarray(self.cam).T
+        ], axis=1)
 
     def hand(self, B, h, t):
         ts, poses, fingers = self.hands[h]
@@ -395,14 +456,24 @@ class Motion:
             elif prepare and p > 0:
                 contact = smooth(p / 0.62)
                 contact = max(contact, p)
+            if key and not repeating:
+                # A fast jump can put the *next* key several octaves away
+                # during preparation. Do not pin a hovering finger to it.
+                home = cx + sign * HOME[f]
+                distance = abs(X(n) - home)
+                if distance > 2.35:
+                    follow = max(p, smooth((3.25 - distance) / 0.90))
+                    contact = min(contact, follow)
+                    x = home + (x - home) * follow
             if repeating:
                 # Track the same lateral target, not the key surface. The pad
                 # clears the key between strokes; the wrist follows a little.
                 old, new = notes[ix - 1], notes[ix]
                 gap = new["at"] - old["off"]
-                phase = (t - old["off"]) / gap
-                arc = smooth((phase - 0.06) / 0.40) * smooth((0.94 - phase) / 0.40)
-                lift_height = (0.49 + 0.24 * new["velocity"] / 127) * smooth(gap / 0.09)
+                # Follow the same sampled release envelope as the key. A
+                # separate fixed-phase arc can leave the pad down on an up frame.
+                arc = 1.0 - p
+                lift_height = (0.49 + 0.24 * new["velocity"] / 127) * smooth(gap / 0.055)
                 if f == 0:
                     lift_height *= 0.79
                 rebound = max(rebound, arc * lift_height)
@@ -461,15 +532,22 @@ class Motion:
             p = press(e, t)
             idx = slot(n)
             sign = 2 * e["hand"] - 1
-            a[idx, 2] = max(a[idx, 2], p)
-            if f > abs(a[idx, 3]):
-                a[idx, 3] = f * sign
+            extra = self.show_hands and "finger" not in e
+            if extra:
+                # Never clear the state of a nearby played strike on this key.
+                a[2, 1] = 1
+            else:
+                a[idx, 2] = max(a[idx, 2], p)
+                if f > abs(a[idx, 3]):
+                    a[idx, 3] = f * sign
             if 201 + 2 * i >= 1024:
                 raise ValueError("同一时刻击键过密，请选择单独钢琴轨。")
             rel = e["page"] - page
             x, y = e.get("xy", (0.5, 0.5))
             a[200 + 2 * i] = [0.041 + 0.918 * x, 0.053 + 0.332 * y, X(n), dt]
-            a[201 + 2 * i] = [f, sign, rel if rel in (0, 1) else -1, black(n)]
+            a[201 + 2 * i] = [
+                f, sign, rel if rel in (0, 1) else -1, -1 if extra else black(n)
+            ]
             i += 1
         a[1, 1] = i
         for h in (0, 1):

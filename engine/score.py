@@ -1,10 +1,10 @@
 """Quantized display score only. Playback always uses original performance time."""
 
 from collections import defaultdict
+from itertools import groupby
 import re
 import numpy as np
-import io, verovio, resvg_py
-from PIL import Image
+import io
 
 # Use the coarsest grid that separates the played onsets in a bar.
 # A common MusicXML divisions value keeps both staves and backup aligned.
@@ -26,26 +26,37 @@ TYPES = {
 
 
 def grid(bar, ppq):
-    ticks = sorted({e["tick"] for e in bar["notes"]})
-    # Treat small human timing offsets within a chord as one onset.
-    near = ppq / 24
-    times = []
-    for t in ticks:
-        if not times or t - times[-1] > near:
-            times.append(t)
+    """Quantize each attack once, sharing its column across both staves."""
+    anchors, ticks, pitches = [], {}, set()
+    # song.read orders events by tick. A repeated key starts a new attack
+    # for the entire timestamp, even inside the chord tolerance.
+    for tick, batch in groupby(bar["notes"], key=lambda e: e["tick"]):
+        keys = {e["pitch"] for e in batch}
+        if not anchors or tick - anchors[-1] > ppq / 24 or keys & pitches:
+            anchors.append(tick)
+            pitches.clear()
+        pitches.update(keys)
+        ticks[tick] = len(anchors) - 1
     for scale in (4, 8, 16):
         length = max(1, round((bar["end"] - bar["start"]) * scale / ppq))
-        pos = [min(length - 1, round((t - bar["start"]) * scale / ppq)) for t in times]
+        pos = [min(length - 1, round((t - bar["start"]) * scale / ppq)) for t in anchors]
         if (
-            len(set(pos)) == len(times)
+            len(set(pos)) == len(anchors)
             and (bar["end"] - bar["start"]) * scale % ppq == 0
         ):
             break
+    # Even on the finest grid, a pair of attacks can round to the same
+    # slot. Keep their order if the measure has room, including at its end.
+    if len(anchors) <= length:
+        previous = -1
+        for i, column in enumerate(pos):
+            previous = min(length - len(pos) + i, max(previous + 1, column))
+            pos[i] = previous
     step = DIV // scale
-    return length * step, step
+    return length * step, step, {tick: pos[i] * step for tick, i in ticks.items()}
 
 
-def accidental(n, key, seen):
+def spelling(n, key, seen):
     names = (
         "C Db D Eb E F Gb G Ab A Bb B"
         if key < 0
@@ -64,10 +75,50 @@ def accidental(n, key, seen):
     pos = (letter, n // 12)
     prev = seen.get(pos, default)
     seen[pos] = value
+    return letter, value, prev != value
+
+
+def accidental(n, key, seen):
+    letter, value, changed = spelling(n, key, seen)
     symbol = {1: "sharp", -1: "flat", 0: "natural"}[value]
-    printed = f"<accidental>{symbol}</accidental>" if prev != value else ""
+    printed = f"<accidental>{symbol}</accidental>" if changed else ""
     alter = f"<alter>{value}</alter>" if value else ""
     return letter, alter, printed
+
+
+def rhythm(b, ppq, columns, hand, aliases):
+    """One quantized voice; keep the original events and timing untouched."""
+    units, step, positions = columns
+    groups = defaultdict(dict)
+    for e in b["notes"]:
+        if e["hand"] != hand:
+            continue
+        g = groups[positions[e["tick"]]]
+        root = g.setdefault(e["pitch"], e)
+        aliases[e["id"]] = root["id"]
+    if not groups:
+        return []
+    ticks = sorted(set(groups) | {0, units})
+    items = []
+    for t, nxt in zip(ticks, ticks[1:]):
+        g = groups[t]
+        left = nxt - t
+        if g:
+            span = step * round(
+                max(e["stop"] - e["tick"] for e in g.values())
+                * DIV
+                / (ppq * step)
+            )
+            # Rounding already absorbs small release offsets. Do not fill
+            # an entire extra subdivision (e.g. a 16th followed by a rest).
+            d = max(k for k in TYPES if k <= min(left, max(step, span)))
+            items.append((t, d, g))
+            left -= d
+        while left:
+            d = max(k for k in TYPES if k <= left)
+            items.append((nxt - left, d, {}))
+            left -= d
+    return items
 
 
 def xml(bars, ppq, last):
@@ -78,7 +129,8 @@ def xml(bars, ppq, last):
     prev = None
     for i, b in enumerate(bars):
         num, den = b["meter"]
-        units, step = grid(b, ppq)
+        columns = grid(b, ppq)
+        units = columns[0]
         key = b["key"]
         out.append(f'<measure number="{i+1}">')
         if prev != (num, den, key):
@@ -95,45 +147,12 @@ def xml(bars, ppq, last):
             if staff == 2:
                 out.append(f"<backup><duration>{units}</duration></backup>")
             seen = {}
-            groups = defaultdict(dict)
-            for e in b["notes"]:
-                if e["hand"] != 2 - staff:
-                    continue
-                k = min(
-                    units - step,
-                    step * round((e["tick"] - b["start"]) * DIV / (ppq * step)),
-                )
-                g = groups[k]
-                root = g.setdefault(e["pitch"], e)
-                aliases[e["id"]] = root["id"]
-            if not groups:
+            items = rhythm(b, ppq, columns, 2 - staff, aliases)
+            if not items:
                 out.append(
                     f'<note><rest measure="yes"/><duration>{units}</duration><voice>{staff}</voice><staff>{staff}</staff></note>'
                 )
                 continue
-            ticks = sorted(set(groups) | {0, units})
-            items = []
-            for t, nxt in zip(ticks, ticks[1:]):
-                g = groups[t]
-                left = nxt - t
-                if g:
-                    span = step * round(
-                        max(e["stop"] - e["tick"] for e in g.values())
-                        * DIV
-                        / (ppq * step)
-                    )
-                    d = max(
-                        k
-                        for k in TYPES
-                        if k
-                        <= min(left, max(step, span + step * int(span == left - step)))
-                    )
-                    items.append((t, d, g))
-                    left -= d
-                while left:
-                    d = max(k for k in TYPES if k <= left)
-                    items.append((nxt - left, d, {}))
-                    left -= d
             for j, (t, d, g) in enumerate(items):
                 group = 24 if den == 8 and num % 3 == 0 else 16
 
@@ -183,6 +202,8 @@ def xml(bars, ppq, last):
 
 class Score:
     def __init__(self, song):
+        import verovio
+
         self.song = song
         self.tk = verovio.toolkit()
         self.tk.setOptions(
@@ -204,6 +225,9 @@ class Score:
         )
 
     def page(self, p):
+        import resvg_py
+        from PIL import Image
+
         bars = self.song.bars[p * 2 : p * 2 + 2]
         src, aliases = xml(bars, self.song.ppq, p == len(self.song.pages) - 1)
         if not self.tk.loadData(src):

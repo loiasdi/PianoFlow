@@ -3,10 +3,10 @@
 import unittest, tempfile, math
 from pathlib import Path
 import mido, numpy as np
-from song import read, slot, X, LEAD
+from song import read, slot, X, LEAD, onset_groups
 from motion import Motion
 from score import Score
-from anatomy import animate, pads
+from anatomy import animate, pads, space_fingers
 
 ROOT = Path(__file__).resolve().parent.parent / "示例"
 
@@ -40,8 +40,11 @@ class StudioTests(unittest.TestCase):
             self.assertGreater(e["off"], e["at"])
             self.assertGreaterEqual(e["sound"], e["at"])
             a = motion.frame(e["at"], 1280, 720, e["page"])
-            self.assertEqual(a[slot(e["pitch"]), 2], 1)
-            if "finger" in e:
+            if "finger" not in e:
+                self.assertEqual(a[slot(e["pitch"]), 2], 0)
+                self.assertEqual(a[2, 1], 1)
+            else:
+                self.assertEqual(a[slot(e["pitch"]), 2], 1)
                 h = 120 + 32 * e["hand"]
                 f = e["finger"]
                 self.assertAlmostEqual(a[h + 5 + 4 * f, 0], X(e["pitch"]), places=4)
@@ -50,6 +53,233 @@ class StudioTests(unittest.TestCase):
             p = max(0, np.searchsorted(song.pages, t, side="right") - 1)
             a = motion.frame(t, 1280, 720, p)
             self.assertTrue(np.isfinite(animate(a, t)).all())
+
+    def test_automatic_split_covers_both_tenths(self):
+        from scipy.spatial import cKDTree
+
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder) / "split.mid"
+            notes = [42, 50, 57, 58, 73]
+            fixture(p, [(n, 0, 190, 0) for n in notes])
+            for synced in (True, False):
+                s = read(p, synced=synced)
+                self.assertEqual([e["hand"] for e in s.events], [0, 0, 0, 1, 1])
+                m = Motion(s)
+                self.assertFalse(s.summary["warnings"])
+                t = s.events[0]["at"]
+                a = m.frame(t, 1280, 720, 0)
+                v = animate(a, t).reshape(2, -1, 8)[:, :, :3]
+                self.assertGreater(cKDTree(v[0]).query(v[1])[0].min(), 0.10)
+                for e in s.events:
+                    n, h, f = e["pitch"], e["hand"], e["finger"]
+                    self.assertEqual(a[slot(n), 2], 1)
+                    self.assertAlmostEqual(a[125 + h * 32 + f * 4, 0], X(n), places=4)
+            locked = read(p, split=60)
+            Motion(locked)
+            self.assertEqual([e["hand"] for e in locked.events], [0, 0, 0, 0, 1])
+            self.assertEqual(
+                [e["pitch"] for e in locked.events if "finger" not in e], [58]
+            )
+
+    def test_repeat_frames_reserve_a_visible_return_when_possible(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder) / "repeats.mid"
+            for fps in (30, 60):
+                for ticks in (48, 60, 72, 96):
+                    for phase in range(8):
+                        offset = phase * 960 // (8 * fps)
+                        fixture(p, [(88, offset + ticks * i, 40, 0) for i in range(16)])
+                        s = read(p, synced=True)
+                        timing = [
+                            (e["tick"], e["stop"], e["at"], e["sound"])
+                            for e in s.events
+                        ]
+                        m = Motion(s, fps=fps)
+                        self.assertEqual(
+                            timing,
+                            [(e["tick"], e["stop"], e["at"], e["sound"]) for e in s.events],
+                        )
+                        # Integer ceil: which frame can first show each onset?
+                        hits = [(e["tick"] * fps + 959) // 960 for e in s.events]
+                        frames = [
+                            m.frame(i / fps, 1280, 720, 0)
+                            for i in range(hits[-1] + 1)
+                        ]
+                        crowded = any(j <= i + 1 for i, j in zip(hits, hits[1:]))
+                        self.assertEqual(bool(s.summary["warnings"]), crowded)
+                        key = slot(88)
+                        for i, j in zip(hits, hits[1:]):
+                            case = (fps, ticks, phase, i, j)
+                            self.assertGreaterEqual(frames[i][key, 2], 0.85, case)
+                            # Adjacent strike frames leave no space for an up frame.
+                            if j <= i + 1:
+                                continue
+                            low = min(frames[i + 1 : j], key=lambda a: a[key, 2])
+                            self.assertLessEqual(low[key, 2], 0.25, case)
+                            f = s.events[0]["finger"]
+                            self.assertLess(low[152 + 22 + f, 1], 0.3, case)
+
+    def test_repeat_pad_lifts_on_actual_output_frames(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder) / "lift.mid"
+            for n in (73, 76):
+                for fps in (30, 60):
+                    fixture(p, [(n, 16 + i * 60, 40, 0) for i in range(4)])
+                    s = read(p, synced=True)
+                    m = Motion(s, fps=fps)
+                    f = s.events[0]["finger"]
+                    heights = []
+                    for frame in range(math.ceil(16 * fps / 960), math.ceil(76 * fps / 960)):
+                        t = frame / fps
+                        a = m.frame(t, 1280, 720, 0)
+                        v = animate(a, t).reshape(2, -1, 8)
+                        heights.append(v[1, pads[f], 2].min())
+                    self.assertGreater(max(heights) - heights[0], 0.25)
+
+    def test_repeat_moves_the_entire_simultaneous_chord_to_new_grip(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder) / "repeat_with_chord.mid"
+            # The repeated 49 sorts AFTER 41. It must start a group with 41,
+            # not split the two simultaneous strikes across consecutive grips.
+            fixture(
+                p,
+                [(49, 0, 14, 0), (41, 15, 33, 0), (49, 15, 32, 0), (38, 16, 40, 0)],
+            )
+            s = read(p, split=60, synced=True)
+            self.assertEqual(
+                [[e["pitch"] for e in g] for g in s.groups], [[49], [41, 49, 38]]
+            )
+            m = Motion(s)
+            for e in s.events:
+                self.assertGreater(e["release"], 0)
+                self.assertGreater(e["off"], e["at"])
+                a = m.frame(e["at"], 1280, 720, e["page"])
+                self.assertEqual(a[slot(e["pitch"]), 2], 1)
+
+    def test_chord_window_respects_repeats_and_short_releases(self):
+        def note(pitch, at, off=0.1):
+            return dict(pitch=pitch, at=at, off=off)
+
+        def sizes(events, window=0.046):
+            return [len(g) for g in onset_groups(events, window)]
+
+        chord = [note(60, 0), note(64, 0.024), note(67, 0.046)]
+        self.assertEqual(sizes(chord), [3])
+        self.assertEqual(sizes(chord, 0.024), [2, 1])
+        self.assertEqual(sizes([note(60, 0), note(60, 0.020)]), [1, 1])
+        self.assertEqual(sizes([note(60, 0, 0.026), note(64, 0.030)]), [1, 1])
+
+    def test_staggered_tenth_keeps_timing_and_all_fingers(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder) / "tenth.mid"
+            notes = [(48, 0), (52, 6), (64, 10), (76, 12), (88, 14)]
+            fixture(p, [(n, t, 50, 0) for n, t in notes])
+            s = read(p, synced=True)
+            self.assertEqual(len(s.groups), 1)
+            self.assertEqual([e["hand"] for e in s.events], [0, 0, 0, 1, 1])
+            self.check_timeline(s)
+            self.assertEqual(len({(e["hand"], e["finger"]) for e in s.events}), 5)
+            for e, (n, t) in zip(s.events, notes):
+                self.assertEqual((e["pitch"], e["tick"], e["stop"]), (n, t, t + 50))
+                self.assertAlmostEqual(e["at"], t / 960)
+                self.assertAlmostEqual(e["sound"], (t + 50) / 960)
+
+    def test_inner_voice_does_not_force_a_treble_jump(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder) / "register.mid"
+            notes = [(n, 0, 45, 0) for n in (45, 57, 88, 100)]
+            notes += [(n, 100, 45, 0) for n in (48, 52, 64)]
+            fixture(p, notes + [(100, 200, 45, 0)])
+            s = read(p, synced=True)
+            self.assertEqual([e["hand"] for e in s.events], [0, 0, 1, 1, 0, 0, 0, 1])
+            self.check_timeline(s)
+
+    def test_extra_voice_marked_only_when_showing_hands(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder) / "wide.mid"
+            fixture(
+                p, [(72, 0, 45, 0), (96, 0, 45, 0), (48, 28, 45, 0), (52, 28, 45, 0)]
+            )
+            for visible in (True, False):
+                s = read(p, split=80, synced=True)
+                m = Motion(s, show_hands=visible)
+                self.assertEqual(
+                    [e["pitch"] for e in s.events if "finger" not in e], [72]
+                )
+                self.assertEqual(len(s.events), 4)
+                self.assertEqual(bool(s.summary["warnings"]), visible)
+                a = m.frame(0.032, 1280, 720, 0)
+                self.assertEqual(a[2, 1], int(visible))
+                self.assertEqual(a[slot(72), 2], int(not visible))
+                self.assertEqual(a[201, 3] < 0, visible)
+                self.assertEqual(a[slot(96), 2], 1)
+                for n in (48, 52):
+                    self.assertEqual(a[slot(n), 2], 1)
+
+    def test_return_after_jump_is_not_a_stationary_repeat(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder) / "return.mid"
+            notes = [(n, t, 44, 0) for t in (0, 180) for n in (72, 84)]
+            fixture(p, notes + [(96, 90, 44, 0)])
+            s = read(p, split=60, synced=True)
+            m = Motion(s)
+            first, last = [e for e in s.events if e["pitch"] == 72]
+            self.assertEqual(first["finger"], last["finger"])
+            self.assertNotIn("repeat", first)
+            a = m.frame(90 / 960, 1280, 720, 0)
+            self.assertEqual(a[slot(96), 2], 1)
+            self.assertEqual(a[slot(72), 2], 0)
+            self.assertGreater(a[157 + 4 * first["finger"], 0] - X(72), 4)
+
+    def test_short_repeats_at_preview_frame_rate(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder) / "short.mid"
+            fixture(p, [(88, 60 * i, 40, 0) for i in range(16)])
+            s = read(p, split=60, synced=True)
+            m = Motion(s)
+            for e in s.events:
+                t = math.ceil(e["at"] * 30) / 30
+                self.assertGreater(m.frame(t, 1280, 720, 0)[slot(88), 2], 0.85)
+
+    def test_hover_spacing_never_displaces_anchored_fingers(self):
+        goal = np.zeros((5, 3))
+        goal[:, 0] = [-2, 0.4, 0.1, 0.2, 2]
+        before = goal.copy()
+        space_fingers(goal, np.array([1, 0, 1, 0, 1]))
+        np.testing.assert_array_equal(goal[::2], before[::2])
+        np.testing.assert_array_equal(goal[:, 1:], before[:, 1:])
+        self.assertGreater(np.diff(goal[:, 0]).min(), 0.64)
+
+    def test_roll_hold_does_not_crowd_out_live_notes(self):
+        from scene import parameters
+
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "roll.mid"
+            notes = [(36, 0, 60000, 0), (81, 56000, 240, 1)]
+            notes.extend((72, i * 48, 24, 1) for i in range(1050))
+            fixture(path, notes)
+            song = read(path, split=60)
+            motion = Motion(song, show_hands=False)
+            t = song.events[-1]["at"] - 0.5
+            for ratio in (0, 1):
+                par = parameters(motion, t, 720, 1280, 0, 30, ratio, 0, True, False, False)
+                self.assertEqual(par[4, 1], 2)
+                np.testing.assert_array_equal(par[1024:1026, 0], [X(36), X(81)])
+                self.assertTrue(np.all(par[1024:1026, 2] > 0))
+
+    def test_score_short_notes_preserve_rests(self):
+        from score import xml
+        from xml.etree import ElementTree
+
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "rest.mid"
+            fixture(path, [(72, 0, 120, 0), (72, 240, 120, 0)])
+            song = read(path, split=60)
+            data, _ = xml(song.bars, song.ppq, True)
+            notes = ElementTree.fromstring(data).findall(".//note")
+            self.assertEqual([n.findtext("duration") for n in notes[:3]], ["4", "4", "4"])
+            self.assertIsNotNone(notes[1].find("rest"))
+            self.check_timeline(song)
 
     def test_tempo_pedal(self):
         s = read(ROOT / "星汐.mid")

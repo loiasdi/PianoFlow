@@ -67,7 +67,6 @@ float wire(float d, float w) {
 }
 V board(float2 pos, Params A);
 V handShade(float2 pos, Params b, V under, float gray, float4 data, Params A, float contour) {
-  float2 local = pos - proj(b[0].xyz);
   V dir = V(0, .49, .872);
   V p = V(pos.x, (pos.y + .49 * (abs(data.w) - 4.)) / .872, abs(data.w) - 4.);
   V n = normalize(data.xyz);
@@ -161,12 +160,62 @@ V handShade(float2 pos, Params b, V under, float gray, float4 data, Params A, fl
   c = mix(c, V(.98, .99, 1), fres * .35);
   return c;
 }
+float whiteDepth(float y, float press) { return y / (1. + .56193 * press * .34 / 6.15); }
+float blackDepth(float y, float press) { return (y + .56193 * .465) / (1. + .56193 * .17 * press / 3.91); }
+
+#if PF_TEXTURE_OUTPUT
+float keyGlyph(texture2d<float> names, int tile, float2 p, float2 size) {
+  float2 uv = p / size + .5;
+  if (any(uv < 0.) || any(uv > 1.)) return 0.;
+  constexpr sampler linearFilter(filter::linear);
+  return names.sample(linearFilter, float2((tile + uv.x) / 16., uv.y)).r;
+}
+
+// Use board coordinates (including the off-center black keys), not screen columns.
+// Composite after the glass and palette passes so a bright fingertip can't wipe out a label.
+V keyLegend(V c, float2 pos, Params A, texture2d<float> names) {
+  float y = pos.y / .872;
+  if (y < 1.4 || y > 6.3) return c;
+  bool black = y < 3.9;
+  // Index from C0, not C4: A0 is column 5 and C8 is column 56.
+  int column = int(floor(pos.x + (black ? 28. : 28.5)));
+  if (column < 5 || column > 56) return c;
+  float4 key = A[8 + 2 * (column - 3) + int(black)];
+  if (key.x < .5) return c;
+  float2 p = float2(pos.x - key.y, black ? blackDepth(y, key.z) - 2.55 : whiteDepth(y, key.z) - 5.36);
+  float2 halfSize = black ? float2(.284, .69) : float2(.435, .53);
+  if (any(abs(p) > halfSize + .05)) return c;
+  int letter = column % 7;
+  float ink;
+  if (black) {
+    ink = keyGlyph(names, letter, p + float2(0., .29), float2(.47, .59)) +
+          keyGlyph(names, 15, p - float2(0., .31), float2(.41, .55));
+  } else if (letter == 0) {
+    int octave = column / 7;
+    ink = keyGlyph(names, 6 + octave, p - float2(.215, .082), float2(.34, .58)) +
+          keyGlyph(names, 0, p + float2(.174, 0.), float2(.43, .75));
+  } else {
+    ink = keyGlyph(names, letter, p, float2(.55, .75));
+  }
+  float2 d = abs(p) - halfSize + .115;
+  float dist = length(max(d, float2(0.))) + min(max(d.x, d.y), 0.f) - .115;
+  float aa = .65 / A[0].z;
+  float plate = 1. - smoothstep(-aa, aa, dist);
+  V dark = V(.035, .052, .103), light = V(.94, .97, 1.);
+  float hit = saturate(abs(key.w));
+  V accent = key.w > 0. ? V(.79, .64, 1.) : V(1., .71, .34);
+  V base = mix(black ? dark : light, accent, hit);
+  c = mix(c, base, plate * mix(black ? .68 : .38, 1., hit));
+  return mix(c, black && hit < .45 ? light : dark, saturate(ink));
+}
+#endif
+
 V board(float2 pos, Params A) {
   float x = pos.x, y = pos.y / .872;
   int k = clamp(int(floor(x + .5)), -23, 28);
   float dx = x - k;
   float4 wk = A[8 + 2 * (k + 25)];
-  float whiteY = y / (1. + .56193 * wk.z * .34 / 6.15);
+  float whiteY = whiteDepth(y, wk.z);
   float v = whiteY;
   float shade = 1.;
   V glow = 0;
@@ -203,7 +252,7 @@ V board(float2 pos, Params A) {
       continue;
     float u = x - bk.y;
     float ab = abs(u) + .03 * ga((y - 3.89) / .06);
-    float bv = (y + .56193 * .465) / (1. + .56193 * .17 * bk.z / 3.91);
+    float bv = blackDepth(y, bk.z);
     float ba = abs(bk.w);
     V bc = bk.w > 0 ? treble(A) : amber;
     c *= 1. - .48 * ga(max(0.f, abs(u - .057) - .263) / .118) * ga(max(0.f, y - 3.97) / .17);
@@ -244,9 +293,15 @@ V board(float2 pos, Params A) {
 }
 kernel void draw(texture2d<float, access::read> geometry [[texture(0)]],
                  uint2 gid [[thread_position_in_grid]], Params A [[buffer(0)]],
-                 device uchar4 *dst [[buffer(1)]], device const uchar *sheet [[buffer(2)]]) {
+#if PF_TEXTURE_OUTPUT
+                 texture2d<float, access::write> dst [[texture(1)]],
+                 texture2d<float> keyNames [[texture(2)]],
+#else
+                 device uchar4 *dst [[buffer(1)]],
+#endif
+                 device const uchar *sheet [[buffer(2)]]) {
   int W = int(A[0].x), H = int(A[0].y);
-  int i = gid.y * W + gid.x;
+  if (gid.x >= uint(W) || gid.y >= uint(H)) return;
   float2 uv = (float2(gid) + .5) / float2(W, H);
   float S = A[0].z;
   float time = A[1].x;
@@ -274,7 +329,6 @@ kernel void draw(texture2d<float, access::read> geometry [[texture(0)]],
     }
   } else {
     float fx = uv.x, fy = loc.y;
-    float sky = 0.;
     // Dark indigo sky. Subtle aurora behind notation, flowing below the bass staff.
     float veil = fy - .403 + .024 * sin(fx * 9. + time * .73) + .016 * cos(fx * 5. - .52 * time);
     c += V(.017, .061, .103) * ga(veil / .035) +
@@ -299,7 +353,13 @@ kernel void draw(texture2d<float, access::read> geometry [[texture(0)]],
   float m = smoothstep(-.016, .016, A[1].z * 1.18 - .09 - uv.x);
   float mask = 0.;
   if (showScore && loc.y >= 0 && loc.y < .422 && A[1].w < .5) {
+#if PF_TEXTURE_OUTPUT
+    // iOS rasterizes the score at its projected height. A full portrait-plane
+    // mask would skip more than two rows per pixel and break thin staff lines.
+    float sy = loc.y * (float(W) * .5625f) - .5;
+#else
     float sy = loc.y * H - .5;
+#endif
     int k = int(max(0.f, floor(sy))) * W + gid.x;
     float a = fract(sy);
     float val = mix(float(sheet[k]), float(sheet[k + W]), a);
@@ -314,7 +374,7 @@ kernel void draw(texture2d<float, access::read> geometry [[texture(0)]],
       float4 ev = A[200 + j * 2], info = A[201 + j * 2];
       float dt = ev.w;
       float side = info.y;
-      V hue = side > 0 ? treble(A) : amber;
+      V hue = info.w < 0. ? V(.13, .89, 1.) : (side > 0 ? treble(A) : amber);
       V core = mix(hue, V(1, .947, .82), .72);
       float2 a = ev.xy * float2(1., .5625);
       float2 b = float2(.5 + (ev.z - A[0].w) * S / W, .450 * .5625);
@@ -474,8 +534,26 @@ kernel void draw(texture2d<float, access::read> geometry [[texture(0)]],
     c=V(1.32*c.r+.42*c.b,c.g*.63+.34*c.r,c.b*.35+.31*c.g)+V(.31,.23,.28)*smoothstep(.58,.86,l);
     if(edge<0.)c+=V(.114,.014,.003)*ga((edge+.48)/1.7);
   }
+  // Additional voices: mark the rail, not a depressed key. Keep the
+  // indicator independent of the palette, sheet and decorative FX switches.
+  if (A[2].y > .5 && abs(edge + .25) < .5) {
+    for (int j = 0; j < int(A[1].y); ++j) {
+      float4 info = A[201 + 2 * j];
+      if (info.w >= 0. || info.x <= .001) continue;
+      float2 offset = float2(pos.x - A[200 + 2 * j].z, edge + .25);
+      float radius = length(offset);
+      float dotMask = 1. - smoothstep(.085, .16, radius);
+      c = mix(c, V(.12, .95, 1.), saturate(info.x) * dotMask);
+      c += V(.02, .48, .62) * ga(radius / .25) * info.x;
+    }
+  }
   c = min(c, V(.74)) + V(.28) * (1. - exp(-max(V(0.), c - .74) / .30));
   c *= 1. - .182 * pow(length((uv - .5) * float2(1.31, 1.15)), 2.f);
   c += .004 * (fract(sin(dot(float2(gid), float2(12.9898, 78.233))) * 43758.5453) - .5);
-  dst[i] = uchar4(uchar3(saturate(c) * 255. + .5), 255);
+#if PF_TEXTURE_OUTPUT
+  if (!is_null_texture(keyNames)) c = keyLegend(saturate(c), pos, A, keyNames);
+  dst.write(float4(saturate(c), 1.), gid);
+#else
+  dst[gid.y * W + gid.x] = uchar4(uchar3(saturate(c) * 255. + .5), 255);
+#endif
 }

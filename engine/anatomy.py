@@ -1,95 +1,7 @@
-import numpy as np, struct, json
-from pathlib import Path
-from scipy.sparse import csr_matrix
+import math
+import numpy as np
+from rig_data import F, M, avg, ids, indices, joint, v, wt
 
-b = (Path(__file__).resolve().parent / "rig/right.glb").read_bytes()
-end = 20 + struct.unpack_from("<I", b, 12)[0]
-gl = json.loads(b[20:end])
-
-
-def data(i):
-    a = gl["accessors"][i]
-    v = gl["bufferViews"][a["bufferView"]]
-    return np.frombuffer(
-        b,
-        dtype={5126: "<f4", 5123: "<u2", 5121: "u1"}[a["componentType"]],
-        count=a["count"] * {"SCALAR": 1, "VEC3": 3, "VEC4": 4}[a["type"]],
-        offset=end + 8 + v.get("byteOffset", 0),
-    ).reshape(a["count"], -1)
-
-
-# wrist-centered coordinates. Local X towards pinky, Y down the arm, Z dorsal.
-def convert(x):
-    return (x[:, [2, 1, 0]] - [0.009157, 0.055775, 0.039126]) * 41.2
-
-
-points = convert(data(0))
-joint = convert(np.array([n["translation"] for n in gl["nodes"][:25]]))
-faces = data(5).astype(int).reshape(-1, 3)
-idx = data(3)
-weights = data(4)
-# Weld UV seams, extend the 20-vertex cut at the wrist and subdivide after deformation.
-v, keep, inv = np.unique(points, axis=0, return_index=True, return_inverse=True)
-f = inv[faces][:, ::-1]
-ids = idx[keep]
-wt = weights[keep]
-ring = np.where(v[:, 1] + 0.355 * v[:, 2] > 0.55)[0]
-if len(ring) != 20:
-    raise ValueError("Unexpected hand mesh: missing wrist ring")
-ring = ring[np.argsort(np.arctan2(v[ring, 2], v[ring, 0]))]
-f = f[~np.isin(f, ring).all(1)]
-prev = ring
-for offset in [0.7, 1.65, 3.15, 5.8, 8.8]:
-    p = v[ring].copy()
-    p[:, 1] += offset
-    p[:, 0] *= 1 + 0.092 * offset
-    p[:, 2] *= 1 + 0.067 * offset
-    nex = np.arange(len(v), len(v) + 20)
-    v = np.vstack([v, p])
-    ids = np.vstack([ids, ids[ring]])
-    wt = np.vstack([wt, wt[ring]])
-    for i in range(20):
-        j = (i + 1) % 20
-        f = np.vstack([f, [prev[i], nex[i], prev[j]], [prev[j], nex[i], nex[j]]])
-    prev = nex
-
-
-def loop(f, n):
-    sides = np.vstack((f, f[:, [1, 2, 0]], f[:, [2, 0, 1]]))
-    e, ind, cnt = np.unique(
-        np.sort(sides[:, :2], axis=1), axis=0, return_inverse=True, return_counts=True
-    )
-    a, b = e.T
-    degree = np.bincount(e.ravel(), minlength=n)
-    beta = 0.365 / degree
-    use = 0.375 + 0.125 * (cnt == 1)
-    cuts = ind + n
-    other = sides[:, 2]
-    ei = np.arange(len(e)) + n
-    rows = np.r_[np.arange(n), a, b, ei, ei, cuts]
-    cols = np.r_[np.arange(n), b, a, a, b, other]
-    vals = np.r_[1 - beta * degree, beta[a], beta[b], use, use, 0.125 * (cnt[ind] == 2)]
-    M = csr_matrix((vals, (rows, cols)), shape=(n + len(e), n))
-    ab, bc, ca = cuts.reshape(3, -1)
-    fc = np.vstack(
-        [
-            np.c_[f[:, 0], ab, ca],
-            np.c_[f[:, 1], bc, ab],
-            np.c_[f[:, 2], ca, bc],
-            np.c_[ab, bc, ca],
-        ]
-    )
-    return M, fc
-
-
-M, F = loop(f, len(v))
-M2, F = loop(F, M.shape[0])
-M = M2 @ M
-avg = csr_matrix(
-    (np.ones(F.size), (F.ravel(), np.repeat(np.arange(len(F)), 3))),
-    shape=(M.shape[0], len(F)),
-)
-indices = np.ascontiguousarray(np.vstack([F[:, ::-1], F + M.shape[0]]), np.uint32)
 starts = np.array([1, 6, 11, 16, 21])
 chain = starts[:, None] + np.arange(4)
 rest = joint[chain]
@@ -162,6 +74,30 @@ def keep_above_keys(verts, state, cx, sign):
     verts[low, 2] = np.maximum(z, floor)
 
 
+def space_fingers(goal, aim):
+    """Give hovering fingers room when a neighbouring digit is travelling.
+
+    Work in thumb-to-pinky coordinates for either hand. A key contact or
+    lifted repeat is fixed; a narrow gap between two such anchors takes
+    precedence over the nominal spacing. Never change the contact depth.
+    """
+    x = goal[:, 0]
+    if np.all(np.diff(x) >= 0.65):
+        return
+    # A pair of light contacts can share the displacement. Prefer moving
+    # the less constrained digit; propagate the correction along the hand.
+    free = (1.0 - aim) ** 2
+    for pairs in (range(4), range(3, -1, -1), range(4)):
+        for i in pairs:
+            gap = 0.65 - (x[i + 1] - x[i])
+            weight = free[i] + free[i + 1]
+            if gap <= 0 or weight < 1e-6:
+                continue
+            adjust = min(1.0, weight * 4) * gap / weight
+            x[i] -= free[i] * adjust
+            x[i + 1] += free[i + 1] * adjust
+
+
 def solve(a, t, h):
     sign = h * 2 - 1
     B = a[120 + h * 32 :][:32]
@@ -176,9 +112,14 @@ def solve(a, t, h):
     angleZ = 0.08 * math.sin(t * 3.1 + h * 2.2) - 0.117 + 0.093 * (p[0] - p[4])
     angleX = -0.131 + 0.055 * math.sin(4.7 * t + h)
     angleY = 0.062 * (p[4] - p[0]) + 0.04 * math.sin(4 * t + h)
-    from scipy.spatial.transform import Rotation
-
-    R = Rotation.from_euler("xyz", [angleX, angleY, angleZ]).as_matrix()
+    # Extrinsic xyz, in radians. Keep double precision through skinning.
+    coX, coY, coZ = map(math.cos, (angleX, angleY, angleZ))
+    siX, siY, siZ = map(math.sin, (angleX, angleY, angleZ))
+    R = (
+        np.array([[coZ, -siZ, 0], [siZ, coZ, 0], [0, 0, 1]])
+        @ np.array([[coY, 0, siY], [0, 1, 0], [-siY, 0, coY]])
+        @ np.array([[1, 0, 0], [0, coX, -siX], [0, siX, coX]])
+    )
     origin = np.array([-0.19, cy + 0.03, cz + 0.47]) - R @ np.array([0, -3.81, -0.2])
     origin[0] = -0.123 - 3.70 * math.sin(angleZ) - 0.05 * wide
     origin[2] += 0.07
@@ -221,6 +162,7 @@ def solve(a, t, h):
     goal[0, 0] += 0.73 * tuck
     goal[0, 1] += 0.26 * tuck
     goal[0, 2] += 0.12 * tuck
+    space_fingers(goal, aim)
     # Clamp terminal reach of released fingers. A playing finger is locked to its note.
     extension = goal - root
     size = np.linalg.norm(extension, axis=1)
@@ -305,9 +247,6 @@ def solve(a, t, h):
     B[1, :3] = target[0]
     B[2:22, :3] = target[chain.ravel()]
     return np.c_[verts, np.full(len(verts), sign), N, np.zeros(len(verts))]
-
-
-import math
 
 
 def animate(a, t):

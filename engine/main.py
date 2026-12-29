@@ -16,12 +16,12 @@ def cancel(*args):
 
 from encode import encoder
 from PIL import Image
-from song import X
+from scene import parameters
 
 
 def render(song, dest, opt):
     import numpy as np, ctypes as ct, anatomy
-    from motion import Motion
+    from motion import Motion, frame_index
     from sound import audio
     from score import Score
 
@@ -33,15 +33,10 @@ def render(song, dest, opt):
         if quality == 1
         else (outw, outh)
     )
-    anchor = [0.448, 0.598, 0.524][opt.ratio]
-    horizon = (
-        [0, 0.188, 0.154][opt.ratio]
-        if opt.title or opt.artist
-        else [0, 0.074, 0.06][opt.ratio]
-    )
     total = math.ceil(fps * song.duration)
+    page_frames = [frame_index(at, fps) for at in song.pages]
     update(0.025, "安排左右手与指法")
-    motion = Motion(song)
+    motion = Motion(song, show_hands=not opt.no_hands, fps=fps)
     score = None if opt.no_score else Score(song)
     for w in song.summary["warnings"]:
         print("warn|" + w, flush=True)
@@ -75,7 +70,7 @@ def render(song, dest, opt):
         with encoder(W, H, outw, outh, fps, wav, dest, opt, song.duration) as pipe:
             for k in range(total):
                 t = k / fps
-                p = max(0, bisect_right(song.pages, t) - 1)
+                p = max(0, bisect_right(page_frames, k) - 1)
                 change = p != prev
                 if change and score:
                     for j in (0, 1):
@@ -93,29 +88,10 @@ def render(song, dest, opt):
                         )
                     prev = p
                 prev = p
-                par = motion.frame(t, W, H, p)
-                par[3] = [anchor, opt.style, not opt.no_fx, not opt.no_score]
-                par[4] = [
-                    not opt.no_hands,
-                    0,
-                    horizon,
-                    t / max(song.duration - 1 / fps, 0.005),
-                ]
-                if (opt.ratio or opt.no_score) and not opt.no_fx:
-                    limit = 1.85
-                    notes = song.events[
-                        bisect_right(motion.ends, t) : bisect_right(
-                            motion.times, t + limit
-                        )
-                    ]
-                    for idx, e in enumerate(notes[:1024]):
-                        par[1024 + idx] = [
-                            X(e["pitch"]),
-                            (e["at"] - t) / limit,
-                            (max(e["at"] + 0.075, e["off"]) - t) / limit,
-                            (2 * e["hand"] - 1) * (0.48 + e["velocity"] / 170),
-                        ]
-                    par[4, 1] = min(1024, len(notes))
+                par = parameters(
+                    motion, t, W, H, p, fps, opt.ratio, opt.style,
+                    not opt.no_fx, not opt.no_score, bool(opt.title or opt.artist),
+                )
                 mesh = (
                     anatomy.animate(par, t)
                     if not opt.no_hands

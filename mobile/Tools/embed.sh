@@ -30,6 +30,13 @@ cp "$vendor/ort/piano.onnx" "$app/"
 cp "$vendor/ort/LICENSE" "$app/Notices/ONNXRuntime.txt"
 cp "$vendor/ort/ThirdPartyNotices.txt" "$app/Notices/ONNXThirdParty.txt"
 rsync -a --delete "$vendor/$PLATFORM_NAME/" "$app/app_packages/"
+# Align generated Python/NumPy extension framework Info.plist MinimumOSVersion
+# with the app deployment target (NumPy wheels are built with minos 17.0 while
+# CPython's default template hardcodes 13.0, which App Store Connect rejects).
+if [[ -f "$xc/build/iOS-dylib-Info-template.plist" ]]; then
+    plutil -replace MinimumOSVersion -string "${IPHONEOS_DEPLOYMENT_TARGET:-17.0}" \
+        "$xc/build/iOS-dylib-Info-template.plist"
+fi
 source "$xc/build/utils.sh"
 # The vendor helper redirects to an unquoted .fwork path. Keep its working
 # paths relative even when the Xcode build directory contains spaces.

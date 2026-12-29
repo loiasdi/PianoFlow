@@ -46,6 +46,9 @@ source "$xc/build/utils.sh"
     install_python "$xc" app
     install_site_packages "$xc" app_packages
 )
+# Strip build-time C static archives (e.g. NumPy libnpymath.a / libnpyrandom.a)
+# which are unused at runtime and rejected by App Store bundle validation.
+find "$app/python" -type f \( -name '*.a' -o -name '*.o' \) -delete
 if find "$app" -name '*.so' | grep -q .; then
     echo "error: Unprocessed Python binary"; exit 1
 fi

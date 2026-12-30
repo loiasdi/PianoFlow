@@ -13,8 +13,8 @@ def version_tuple(value):
     return tuple(int(n) for n in value.split(".")) + (0,) * (2 - value.count("."))
 
 
-def check(sdk):
-    app = root / f"build/ios/products/Release-{sdk}/PianoFlowMobile.app"
+def check(sdk, products=root / "build/ios/products"):
+    app = products / f"Release-{sdk}/PianoFlowMobile.app"
     version = "python3.14"
     lib = app / "python/lib" / version
     assert (lib / "encodings/__init__.py").is_file()
@@ -51,6 +51,11 @@ def check(sdk):
     assert frameworks == mapped | {app / "Frameworks/Python.framework/Python"}
     platform = "IOS" if sdk == "iphoneos" else "IOSSIMULATOR"
     info_plist = plistlib.loads((app / "Info.plist").read_bytes())
+    assert info_plist["UIDeviceFamily"] == [1], "Expected iPhone-only build"
+    assert info_plist["CFBundleDevelopmentRegion"] == "zh-Hans"
+    localized = plistlib.loads((app / "zh-Hans.lproj/InfoPlist.strings").read_bytes())
+    for key in ("CFBundleDisplayName", "NSPhotoLibraryAddUsageDescription"):
+        assert localized[key] == info_plist[key], key
     assert info_plist["NSPhotoLibraryAddUsageDescription"].strip()
     minimum = info_plist["MinimumOSVersion"]
     for exe in frameworks | {app / "PianoFlowMobile"}:

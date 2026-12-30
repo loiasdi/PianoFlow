@@ -49,6 +49,23 @@ source "$xc/build/utils.sh"
 # Strip build-time C static archives (e.g. NumPy libnpymath.a / libnpyrandom.a)
 # which are unused at runtime and rejected by App Store bundle validation.
 find "$app/python" -type f \( -name '*.a' -o -name '*.o' \) -delete
+# CPython's _hashlib and _ssl statically link OpenSSL, which Apple flags under
+# ITMS-91061 if their embedded frameworks lack PrivacyInfo.xcprivacy.
+for mod in _hashlib _ssl; do
+    fw="$app/Frameworks/${mod}.framework"
+    if [[ -d "$fw" ]]; then
+        plist="$fw/PrivacyInfo.xcprivacy"
+        rm -f "$plist"
+        /usr/libexec/PlistBuddy -c "Add :NSPrivacyTracking bool false" "$plist"
+        /usr/libexec/PlistBuddy -c "Add :NSPrivacyTrackingDomains array" "$plist"
+        /usr/libexec/PlistBuddy -c "Add :NSPrivacyCollectedDataTypes array" "$plist"
+        /usr/libexec/PlistBuddy -c "Add :NSPrivacyAccessedAPITypes array" "$plist"
+        plutil -lint "$plist" >/dev/null
+        /usr/bin/codesign --force --sign "$EXPANDED_CODE_SIGN_IDENTITY" ${OTHER_CODE_SIGN_FLAGS:-} \
+            -o runtime --timestamp=none --preserve-metadata=identifier,entitlements,flags \
+            --generate-entitlement-der "$fw"
+    fi
+done
 if find "$app" -name '*.so' | grep -q .; then
     echo "error: Unprocessed Python binary"; exit 1
 fi

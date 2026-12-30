@@ -100,7 +100,7 @@
 			PRODUCT_BUNDLE_IDENTIFIER = "xin.prompthub.pianoflow.midi";
 			TARGETED_DEVICE_FAMILY = 1;
 			CODE_SIGN_STYLE = "Automatic";
-			CURRENT_PROJECT_VERSION = "9";
+			CURRENT_PROJECT_VERSION = "10";
 			MARKETING_VERSION = "1.0.0";
 			LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
 			SWIFT_OBJC_BRIDGING_HEADER = "Apple/PythonHost/PFHost.h";
@@ -125,7 +125,7 @@
 			PRODUCT_BUNDLE_IDENTIFIER = "xin.prompthub.pianoflow.midi";
 			TARGETED_DEVICE_FAMILY = 1;
 			CODE_SIGN_STYLE = "Automatic";
-			CURRENT_PROJECT_VERSION = "9";
+			CURRENT_PROJECT_VERSION = "10";
 			MARKETING_VERSION = "1.0.0";
 			LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
 			SWIFT_OBJC_BRIDGING_HEADER = "Apple/PythonHost/PFHost.h";
